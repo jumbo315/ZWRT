@@ -1,0 +1,76 @@
+# 放到你 fork 的 ZWRT 仓库的 .github/workflows/ 下，然后在 Actions 页面手动运行。
+# 作用：在 GitHub 云端编译 STAR SG350H 的 sysupgrade 正式固件 + initramfs，产出 artifact 供下载。
+# 说明：fxfall/ZWRT 官方仓库自身没有固件构建 workflow（只有门禁），所以需要 fork 后自己加这一个。
+name: Build ZWRT star_sg350h
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Checkout ZWRT
+        uses: actions/checkout@v4
+        with:
+          repository: fxfall/ZWRT
+          ref: next          # 想要旧基线（Beta 1.4.0 那条线）就改成 master
+          fetch-depth: 1
+
+      - name: Free disk space & install build dependencies
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost || true
+          sudo -E apt-get update -y
+          sudo -E apt-get install -y --no-install-recommends \
+            ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache clang cmake cpio curl device-tree-compiler ecj fastjar flex gawk gettext \
+            gcc-multilib g++-multilib git gnutls-dev gperf haveged help2man intltool lib32gcc-s1 \
+            libc6-dev-i386 libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev \
+            libncurses-dev libpython3-dev libreadline-dev libssl-dev libtool libyaml-dev libz-dev \
+            lld llvm lrzsz mkisofs msmtp nano ninja-build p7zip p7zip-full patch pkgconf python3 \
+            python3-pip python3-ply python3-docutils python3-pyelftools qemu-utils re2c rsync scons \
+            squashfs-tools subversion swig texinfo uglifyjs upx-ucl unzip vim wget xmlto xxd \
+            zlib1g-dev zstd
+
+      - name: Update & install feeds
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Configure for star_sg350h
+        run: |
+          cat > .config <<'EOF'
+          CONFIG_TARGET_zte=y
+          CONFIG_TARGET_zte_zx279133=y
+          CONFIG_TARGET_zte_zx279133_DEVICE_star_sg350h=y
+          EOF
+          make defconfig
+          grep -E "star_sg350h|kmod-zte-npu-pon|kmod-zte-direct-ge" .config || true
+
+      - name: Download source tarballs
+        run: make download -j$(nproc)
+
+      - name: Build firmware
+        run: |
+          make -j$(nproc) V=s || make -j1 V=s
+
+      - name: Collect outputs
+        run: |
+          ls -la bin/targets/zte/zx279133/
+          mkdir -p out
+          cp -v bin/targets/zte/zx279133/*star_sg350h* out/
+          sha256sum out/* > out/SHA256SUMS.txt || true
+          cat out/SHA256SUMS.txt || true
+
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: zwrt-star_sg350h-firmware
+          path: out/
+          if-no-files-found: error
+          retention-days: 30
